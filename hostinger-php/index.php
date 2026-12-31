@@ -1,0 +1,386 @@
+<?php
+declare(strict_types=1);
+
+$configPath = __DIR__ . '/config.php';
+if (!file_exists($configPath)) {
+    http_response_code(500);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => 'Missing config.php on server. Copy config.example.php to config.php and add your MySQL details.']);
+    exit;
+}
+$config = require $configPath;
+
+// CORS & Security Headers
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if ($origin && in_array($origin, $config['frontend_origins'] ?? [], true)) {
+    header("Access-Control-Allow-Origin: {$origin}");
+    header('Access-Control-Allow-Credentials: true');
+    header('Vary: Origin');
+}
+header('Access-Control-Allow-Methods: GET, POST, PATCH, PUT, DELETE, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Content-Type: application/json; charset=utf-8');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+// PDO MySQL Connection
+try {
+    $dsn = sprintf('mysql:host=%s;dbname=%s;charset=utf8mb4', $config['db_host'], $config['db_name']);
+    $pdo = new PDO($dsn, $config['db_user'], $config['db_pass'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_EMULATE_PREPARES => false,
+    ]);
+} catch (Throwable $e) {
+    http_response_code(500);
+    echo json_encode(['error' => 'Database connection failed. Check config.php credentials.']);
+    exit;
+}
+
+function jsonOut(array $data, int $status = 200): never {
+    http_response_code($status);
+    echo json_encode($data);
+    exit;
+}
+
+function jsonBody(): array {
+    $raw = file_get_contents('php://input');
+    if (!$raw) return [];
+    $data = json_decode($raw, true);
+    return is_array($data) ? $data : [];
+}
+
+function getBearerToken(): ?string {
+    $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if (preg_match('/Bearer\s+([A-Za-z0-9._-]+)/i', $header, $m)) {
+        return $m[1];
+    }
+    return isset($_GET['token']) && is_string($_GET['token']) ? trim($_GET['token']) : null;
+}
+
+function getCurrentUser(PDO $pdo): ?array {
+    $token = getBearerToken();
+    if (!$token) return null;
+    $stmt = $pdo->prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? LIMIT 1');
+    $stmt->execute([$token]);
+    $user = $stmt->fetch();
+    return $user ?: null;
+}
+
+function requireAuth(PDO $pdo): array {
+    $user = getCurrentUser($pdo);
+    if (!$user) jsonOut(['error' => 'Authentication required'], 401);
+    return $user;
+}
+
+function requireRole(PDO $pdo, array $roles): array {
+    $user = requireAuth($pdo);
+    if (!in_array($user['role'], $roles, true)) {
+        jsonOut(['error' => 'Permission denied'], 403);
+    }
+    return $user;
+}
+
+function getSetting(PDO $pdo, string $key, string $default = ''): string {
+    $stmt = $pdo->prepare('SELECT setting_value FROM settings WHERE setting_key = ? LIMIT 1');
+    $stmt->execute([$key]);
+    $val = $stmt->fetchColumn();
+    return $val !== false ? (string)$val : $default;
+}
+
+function setSetting(PDO $pdo, string $key, string $value): void {
+    $stmt = $pdo->prepare('INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)');
+    $stmt->execute([$key, $value]);
+}
+
+function publicUser(array $u): array {
+    return [
+        'id' => $u['id'],
+        'name' => $u['name'],
+        'email' => $u['email'],
+        'role' => $u['role'],
+        'planId' => $u['plan_id'] ?? 'starter',
+        'storageLimitBytes' => (int)($u['storage_limit_bytes'] ?? 1073741824),
+        'walletCredits' => (int)($u['wallet_credits'] ?? 0),
+    ];
+}
+
+function generateEnrollmentId(): string {
+    return 'EDU-CRS-' . strtoupper(bin2hex(random_bytes(4)));
+}
+
+function enrollStudent(PDO $pdo, string $userId, array $course): string {
+    $stmt = $pdo->prepare('SELECT enrollment_id FROM enrollments WHERE course_id = ? AND user_id = ? LIMIT 1');
+    $stmt->execute([$course['id'], $userId]);
+    $existing = $stmt->fetchColumn();
+    if ($existing) return (string)$existing;
+
+    $enrollmentId = generateEnrollmentId();
+    $ins = $pdo->prepare('INSERT INTO enrollments (enrollment_id, course_id, user_id) VALUES (?, ?, ?)');
+    $ins->execute([$enrollmentId, $course['id'], $userId]);
+
+    if (!empty($course['classroom_id'])) {
+        $mem = $pdo->prepare('INSERT IGNORE INTO classroom_members (classroom_id, user_id) VALUES (?, ?)');
+        $mem->execute([$course['classroom_id'], $userId]);
+    }
+    return $enrollmentId;
+}
+
+function sendNotif(PDO $pdo, string $title, string $message, string $senderName, string $senderRole, string $scope = 'all', ?string $targetUserId = null, ?string $classroomId = null): void {
+    $id = 'ntf-' . time() . '-' . bin2hex(random_bytes(3));
+    $stmt = $pdo->prepare('INSERT INTO notifications (id, title, message, sender_name, sender_role, scope, target_user_id, classroom_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $stmt->execute([$id, $title, $message, $senderName, $senderRole, $scope, $targetUserId, $classroomId]);
+}
+
+// Parse path cleanly (case-insensitive; works at root, /educare, /Educare, or /api)
+$uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$path = preg_replace('#^/(?:educare|api)(?:/(?:educare|api))?#i', '', rtrim($uriPath, '/'));
+$path = preg_replace('#^/index\.php#i', '', $path ?? '');
+if ($path === '') $path = '/';
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+
+// --- PUBLIC ROUTES ---
+if ($method === 'GET' && ($path === '/health' || $path === '/')) {
+    jsonOut(['status' => 'ok', 'runtime' => 'php-mysql']);
+}
+
+if ($method === 'GET' && $path === '/app-links') {
+    jsonOut([
+        'playStoreUrl' => getSetting($pdo, 'play_store_url', ''),
+        'apkDownloadUrl' => getSetting($pdo, 'apk_download_url', ''),
+    ]);
+}
+
+if ($method === 'GET' && $path === '/auth/google/config') {
+    $enabled = !empty($config['google_client_id']) && !empty($config['google_client_secret']);
+    jsonOut(['enabled' => $enabled]);
+}
+
+// --- AUTH ---
+if ($method === 'POST' && $path === '/auth/signup') {
+    $b = jsonBody();
+    $name = trim((string)($b['name'] ?? ''));
+    $email = strtolower(trim((string)($b['email'] ?? '')));
+    $password = (string)($b['password'] ?? '');
+    $role = in_array(($b['role'] ?? 'Student'), ['Teacher', 'Student'], true) ? $b['role'] : 'Student';
+
+    if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($password) < 6) {
+        jsonOut(['error' => 'Valid name, email, and password (min 6 chars) are required.'], 400);
+    }
+    $check = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
+    $check->execute([$email]);
+    if ($check->fetch()) jsonOut(['error' => 'Email is already registered.'], 409);
+
+    $id = 'usr-' . time() . '-' . bin2hex(random_bytes(3));
+    $hash = password_hash($password, PASSWORD_DEFAULT);
+    $ins = $pdo->prepare('INSERT INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)');
+    $ins->execute([$id, $name, $email, $hash, $role]);
+
+    $token = bin2hex(random_bytes(32));
+    $pdo->prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)')->execute([$token, $id]);
+    $u = $pdo->query("SELECT * FROM users WHERE id = " . $pdo->quote($id))->fetch();
+    jsonOut(['success' => true, 'token' => $token, 'user' => publicUser($u)], 201);
+}
+
+if ($method === 'POST' && $path === '/auth/login') {
+    $b = jsonBody();
+    $email = strtolower(trim((string)($b['email'] ?? '')));
+    $password = (string)($b['password'] ?? '');
+    $stmt = $pdo->prepare('SELECT * FROM users WHERE email = ? LIMIT 1');
+    $stmt->execute([$email]);
+    $user = $stmt->fetch();
+    if (!$user || !password_verify($password, $user['password_hash'])) {
+        jsonOut(['error' => 'Invalid email or password.'], 401);
+    }
+    $token = bin2hex(random_bytes(32));
+    $pdo->prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)')->execute([$token, $user['id']]);
+    jsonOut(['success' => true, 'token' => $token, 'user' => publicUser($user)]);
+}
+
+if ($method === 'GET' && $path === '/auth/me') {
+    $user = requireAuth($pdo);
+    jsonOut(['user' => publicUser($user)]);
+}
+
+if ($method === 'POST' && $path === '/auth/logout') {
+    $token = getBearerToken();
+    if ($token) {
+        $pdo->prepare('DELETE FROM sessions WHERE token = ?')->execute([$token]);
+    }
+    jsonOut(['success' => true]);
+}
+
+// --- COURSES ---
+if ($method === 'GET' && $path === '/courses') {
+    $user = requireAuth($pdo);
+    if ($user['role'] === 'Teacher') {
+        $stmt = $pdo->prepare('SELECT * FROM courses WHERE teacher_id = ? ORDER BY created_at DESC');
+        $stmt->execute([$user['id']]);
+        $rows = $stmt->fetchAll();
+        $earned = array_sum(array_column($rows, 'total_earned'));
+        $sales = array_sum(array_column($rows, 'sales_count'));
+        jsonOut(['courses' => array_map(fn($c) => [
+            'id' => $c['id'], 'teacherId' => $c['teacher_id'], 'teacherName' => $c['teacher_name'],
+            'classroomId' => $c['classroom_id'], 'title' => $c['title'], 'subject' => $c['subject'],
+            'priceINR' => (int)$c['price_inr'], 'description' => $c['description'],
+            'salesCount' => (int)$c['sales_count'], 'totalEarned' => (int)$c['total_earned'],
+        ], $rows), 'totalEarned' => (int)$earned, 'totalSales' => (int)$sales]);
+    }
+    $rows = $pdo->query('SELECT * FROM courses ORDER BY created_at DESC')->fetchAll();
+    $enStmt = $pdo->prepare('SELECT course_id, enrollment_id, enrolled_at FROM enrollments WHERE user_id = ?');
+    $enStmt->execute([$user['id']]);
+    $enrolledMap = [];
+    foreach ($enStmt->fetchAll() as $e) {
+        $enrolledMap[$e['course_id']] = $e;
+    }
+    $out = array_map(function ($c) use ($enrolledMap) {
+        $ec = $enrolledMap[$c['id']] ?? null;
+        return [
+            'id' => $c['id'], 'teacherId' => $c['teacher_id'], 'teacherName' => $c['teacher_name'],
+            'classroomId' => $c['classroom_id'], 'title' => $c['title'], 'subject' => $c['subject'],
+            'priceINR' => (int)$c['price_inr'], 'description' => $c['description'],
+            'salesCount' => (int)$c['sales_count'],
+            'enrolled' => $ec !== null,
+            'enrollmentId' => $ec['enrollment_id'] ?? '',
+            'enrolledAt' => $ec['enrolled_at'] ?? '',
+        ];
+    }, $rows);
+    jsonOut(['courses' => $out]);
+}
+
+if ($method === 'POST' && $path === '/courses') {
+    $user = requireRole($pdo, ['Teacher']);
+    $b = jsonBody();
+    $title = trim((string)($b['title'] ?? ''));
+    if ($title === '') jsonOut(['error' => 'Course title is required.'], 400);
+    $id = 'crs-' . time() . '-' . bin2hex(random_bytes(2));
+    $price = max(0, (int)round((float)($b['priceINR'] ?? 0)));
+    $stmt = $pdo->prepare('INSERT INTO courses (id, teacher_id, teacher_name, classroom_id, title, subject, price_inr, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $stmt->execute([$id, $user['id'], $user['name'], $b['classroomId'] ?? '', $title, trim((string)($b['subject'] ?? 'General')), $price, trim((string)($b['description'] ?? ''))]);
+    sendNotif($pdo, 'New Course Available!', "{$user['name']} published \"{$title}\".", $user['name'], 'Teacher', 'all');
+    jsonOut(['success' => true, 'course' => ['id' => $id, 'title' => $title, 'priceINR' => $price]], 201);
+}
+
+if ($method === 'POST' && preg_match('#^/courses/([^/]+)/buy$#', $path, $m)) {
+    $user = requireAuth($pdo);
+    $courseId = $m[1];
+    $stmt = $pdo->prepare('SELECT * FROM courses WHERE id = ? LIMIT 1');
+    $stmt->execute([$courseId]);
+    $course = $stmt->fetch();
+    if (!$course) jsonOut(['error' => 'Course not found.'], 404);
+    if ((int)$course['price_inr'] > 0) {
+        jsonOut(['error' => 'Payment required. Complete checkout to enroll in this course.'], 402);
+    }
+    $enrollmentId = enrollStudent($pdo, $user['id'], $course);
+    jsonOut(['success' => true, 'enrollmentId' => $enrollmentId, 'classroomId' => $course['classroom_id'] ?? '']);
+}
+
+// --- PAYMENTS CONFIG ---
+if ($method === 'GET' && $path === '/payments/config') {
+    requireAuth($pdo);
+    $itemType = $_GET['itemType'] ?? 'plan';
+    $itemId = $_GET['itemId'] ?? '';
+    $rzpReady = !empty($config['razorpay_key_id']) && !empty($config['razorpay_key_secret']);
+    $commPct = (int)getSetting($pdo, 'platform_commission_pct', '2');
+
+    if ($itemType === 'plan') {
+        jsonOut([
+            'gateway' => 'razorpay',
+            'razorpayConfigured' => $rzpReady,
+            'razorpayKeyId' => $rzpReady ? $config['razorpay_key_id'] : '',
+            'manualUpiEnabled' => false,
+            'upiId' => '',
+            'payeeName' => 'Educare',
+        ]);
+    }
+    $teacher = null;
+    if ($itemType === 'course') {
+        $stmt = $pdo->prepare('SELECT u.* FROM courses c JOIN users u ON u.id = c.teacher_id WHERE c.id = ? LIMIT 1');
+        $stmt->execute([$itemId]);
+        $teacher = $stmt->fetch();
+    }
+    $upiId = $teacher['upi_id'] ?? '';
+    $payeeName = $teacher['payee_name'] ?? ($teacher['name'] ?? 'Teacher');
+    $qrUrl = !empty($teacher['qr_file']) ? "/api/teachers/{$teacher['id']}/qr" : '';
+    $usePlatform = $teacher ? ((int)$teacher['use_platform_gateway'] === 1) : true;
+    jsonOut([
+        'gateway' => ($rzpReady && $usePlatform) ? 'platform_razorpay_for_teacher' : 'teacher_upi_qr',
+        'razorpayConfigured' => $rzpReady && $usePlatform,
+        'razorpayKeyId' => ($rzpReady && $usePlatform) ? $config['razorpay_key_id'] : '',
+        'platformRazorpayAvailable' => $rzpReady && $usePlatform,
+        'platformCommissionPct' => $commPct,
+        'manualUpiEnabled' => ($upiId !== '' || $qrUrl !== ''),
+        'upiId' => $upiId,
+        'payeeName' => $payeeName,
+        'qrUrl' => $qrUrl,
+    ]);
+}
+
+// --- MANUAL UPI SUBMIT ---
+if ($method === 'POST' && $path === '/payments/upi/submit') {
+    $user = requireAuth($pdo);
+    $b = jsonBody();
+    if (($b['itemType'] ?? '') === 'plan') {
+        jsonOut(['error' => 'Platform plans must be paid via Razorpay.'], 400);
+    }
+    $utr = strtoupper(preg_replace('/[^A-Za-z0-9-]/', '', trim((string)($b['utrRef'] ?? ''))));
+    if (strlen($utr) < 6 || strlen($utr) > 30) {
+        jsonOut(['error' => 'Enter a valid 6-30 character UTR / Reference number.'], 400);
+    }
+    $dup = $pdo->prepare('SELECT id FROM payments WHERE utr_ref = ? LIMIT 1');
+    $dup->execute([$utr]);
+    if ($dup->fetch()) jsonOut(['error' => 'This UTR reference number has already been submitted.'], 409);
+
+    $cStmt = $pdo->prepare('SELECT * FROM courses WHERE id = ? LIMIT 1');
+    $cStmt->execute([(string)($b['itemId'] ?? '')]);
+    $course = $cStmt->fetch();
+    if (!$course) jsonOut(['error' => 'Course not found.'], 404);
+
+    $score = preg_match('/^\d{12}$/', $utr) ? 95 : 70;
+    $note = $score === 95 ? 'Valid unique 12-digit UTR — ready for quick check & approval.' : 'Non-standard format — double-check in your UPI app.';
+    $pid = 'upi-' . time() . '-' . bin2hex(random_bytes(2));
+    $ins = $pdo->prepare('INSERT INTO payments (id, user_id, user_name, user_email, teacher_id, teacher_name, method, utr_ref, item_type, item_id, item_title, final_amount, status, verification_score, verification_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    $ins->execute([$pid, $user['id'], $user['name'], $user['email'], $course['teacher_id'], $course['teacher_name'], 'teacher_upi_qr', $utr, 'course', $course['id'], $course['title'], (int)$course['price_inr'], 'pending_approval', $score, $note]);
+
+    sendNotif($pdo, 'New Student Payment (UTR Submitted)', "{$user['name']} paid ₹{$course['price_inr']} (UTR: {$utr}). Smart Check: {$score}%.", $user['name'], 'Student', 'user', $course['teacher_id']);
+    jsonOut(['success' => true, 'message' => 'Payment submitted for teacher verification!', 'paymentId' => $pid]);
+}
+
+// --- OWNER APP LINKS & PAYOUTS ---
+if ($method === 'POST' && $path === '/owner/app-links') {
+    requireRole($pdo, ['Owner']);
+    $b = jsonBody();
+    foreach (['playStoreUrl' => 'play_store_url', 'apkDownloadUrl' => 'apk_download_url'] as $field => $key) {
+        $val = trim((string)($b[$field] ?? ''));
+        if ($val !== '' && !preg_match('#^https?://#i', $val)) {
+            jsonOut(['error' => 'App links must start with https:// or http://'], 400);
+        }
+        setSetting($pdo, $key, $val);
+    }
+    jsonOut(['success' => true]);
+}
+
+if ($method === 'GET' && $path === '/owner/payouts') {
+    requireRole($pdo, ['Owner']);
+    $rows = $pdo->query('SELECT * FROM teacher_payouts ORDER BY created_at DESC')->fetchAll();
+    $pendingTotal = array_sum(array_map(fn($r) => $r['status'] === 'pending' ? (int)$r['net_payout_inr'] : 0, $rows));
+    jsonOut([
+        'payouts' => $rows,
+        'pendingTotal' => $pendingTotal,
+        'platformCommissionPct' => (int)getSetting($pdo, 'platform_commission_pct', '2'),
+    ]);
+}
+
+if ($method === 'GET' && $path === '/payments/my') {
+    $user = requireAuth($pdo);
+    $stmt = $pdo->prepare('SELECT * FROM payments WHERE user_id = ? ORDER BY created_at DESC');
+    $stmt->execute([$user['id']]);
+    jsonOut(['payments' => $stmt->fetchAll()]);
+}
+
+jsonOut(['error' => 'Endpoint not found', 'path' => $path], 404);

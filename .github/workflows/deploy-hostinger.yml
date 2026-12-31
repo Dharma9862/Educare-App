@@ -1,4 +1,4 @@
-name: Deploy Frontend to Hostinger Subdirectory
+name: Deploy Educare to Hostinger
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
         run: npm run build
 
-      - name: Upload dist/ to Hostinger via FTP
+      - name: Deploy frontend (dist/) to Hostinger subdirectory
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
           server: ${{ secrets.HOSTINGER_FTP_SERVER }}
@@ -37,3 +37,16 @@ jobs:
           password: ${{ secrets.HOSTINGER_FTP_PASSWORD }}
           local-dir: ./dist/
           server-dir: ${{ secrets.HOSTINGER_SUBDIR }}
+
+      - name: Deploy PHP API (index.php & .htaccess) to api.oservices.in/Educare
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.HOSTINGER_FTP_SERVER }}
+          username: ${{ secrets.HOSTINGER_FTP_USERNAME }}
+          password: ${{ secrets.HOSTINGER_FTP_PASSWORD }}
+          local-dir: ./hostinger-php/
+          server-dir: ${{ secrets.HOSTINGER_API_SUBDIR || '/public_html/api/Educare/' }}
+          exclude: |
+            **/config.php
+            **/config.example.php
+            **/*.sql
