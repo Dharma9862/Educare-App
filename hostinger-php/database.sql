@@ -137,6 +137,19 @@ CREATE TABLE IF NOT EXISTS settings (
   setting_value TEXT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS fee_installments (
+  id VARCHAR(64) PRIMARY KEY,
+  teacher_id VARCHAR(64) NOT NULL,
+  title VARCHAR(160) NOT NULL,
+  month_label VARCHAR(60) NOT NULL DEFAULT '',
+  amount INT NOT NULL DEFAULT 0,
+  due_date VARCHAR(40) NOT NULL DEFAULT '',
+  status ENUM('pending','paid') NOT NULL DEFAULT 'pending',
+  paid_date VARCHAR(40) NULL,
+  receipt_id VARCHAR(64) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 INSERT IGNORE INTO settings (setting_key, setting_value) VALUES
   ('platform_commission_pct', '2'),
   ('play_store_url', ''),

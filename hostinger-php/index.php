@@ -475,4 +475,91 @@ if ($method === 'GET' && $path === '/payments/my') {
     jsonOut(['payments' => $stmt->fetchAll()]);
 }
 
+// --- FEES MANAGEMENT ---
+function ensureFeesTable(PDO $pdo): void {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS fee_installments (
+        id VARCHAR(64) PRIMARY KEY,
+        teacher_id VARCHAR(64) NOT NULL,
+        title VARCHAR(160) NOT NULL,
+        month_label VARCHAR(60) NOT NULL DEFAULT '',
+        amount INT NOT NULL DEFAULT 0,
+        due_date VARCHAR(40) NOT NULL DEFAULT '',
+        status ENUM('pending','paid') NOT NULL DEFAULT 'pending',
+        paid_date VARCHAR(40) NULL,
+        receipt_id VARCHAR(64) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+
+function formatFeesPayload(PDO $pdo): array {
+    ensureFeesTable($pdo);
+    $rows = $pdo->query('SELECT * FROM fee_installments ORDER BY created_at DESC')->fetchAll();
+    $totalFee = 0;
+    $paidFee = 0;
+    $installments = [];
+    foreach ($rows as $r) {
+        $amt = (int)$r['amount'];
+        $totalFee += $amt;
+        if ($r['status'] === 'paid') $paidFee += $amt;
+        $installments[] = [
+            'id' => $r['id'],
+            'title' => $r['title'],
+            'month' => $r['month_label'],
+            'amount' => $amt,
+            'dueDate' => $r['due_date'],
+            'status' => $r['status'],
+            'paidDate' => $r['paid_date'] ?: null,
+            'receiptId' => $r['receipt_id'] ?: null,
+        ];
+    }
+    return [
+        'totalFee' => $totalFee,
+        'paidFee' => $paidFee,
+        'pendingFee' => max(0, $totalFee - $paidFee),
+        'currency' => '₹',
+        'installments' => $installments,
+    ];
+}
+
+if ($method === 'GET' && $path === '/fees') {
+    requireAuth($pdo);
+    jsonOut(formatFeesPayload($pdo));
+}
+
+if ($method === 'POST' && $path === '/fees/installments') {
+    $user = requireRole($pdo, ['Teacher', 'Owner']);
+    ensureFeesTable($pdo);
+    $b = jsonBody();
+    $title = trim((string)($b['title'] ?? ''));
+    $amount = max(0, (int)round((float)($b['amount'] ?? 0)));
+    if ($title === '' || $amount <= 0) {
+        jsonOut(['error' => 'Title and positive amount are required.'], 400);
+    }
+    $id = 'fee-' . time() . '-' . bin2hex(random_bytes(2));
+    $month = trim((string)($b['month'] ?? date('F Y')));
+    $dueDate = trim((string)($b['dueDate'] ?? date('Y-m-d', strtotime('+7 days'))));
+    $stmt = $pdo->prepare('INSERT INTO fee_installments (id, teacher_id, title, month_label, amount, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    $stmt->execute([$id, $user['id'], $title, $month, $amount, $dueDate, 'pending']);
+    jsonOut(['success' => true, 'fees' => formatFeesPayload($pdo)], 201);
+}
+
+if ($method === 'POST' && $path === '/fees/pay') {
+    $user = requireAuth($pdo);
+    ensureFeesTable($pdo);
+    $b = jsonBody();
+    $installmentId = trim((string)($b['installmentId'] ?? ''));
+    $stmt = $pdo->prepare('SELECT * FROM fee_installments WHERE id = ? LIMIT 1');
+    $stmt->execute([$installmentId]);
+    $inst = $stmt->fetch();
+    if (!$inst) jsonOut(['error' => 'Fee installment not found.'], 404);
+    if ($inst['status'] === 'paid') jsonOut(['success' => true, 'alreadyPaid' => true, 'fees' => formatFeesPayload($pdo)]);
+
+    $receiptId = 'RCP-' . strtoupper(bin2hex(random_bytes(4)));
+    $paidDate = date('Y-m-d');
+    $upd = $pdo->prepare('UPDATE fee_installments SET status = ?, paid_date = ?, receipt_id = ? WHERE id = ?');
+    $upd->execute(['paid', $paidDate, $receiptId, $installmentId]);
+    sendNotif($pdo, 'Fee Paid!', "{$user['name']} paid ₹{$inst['amount']} for \"{$inst['title']}\" (Receipt: {$receiptId}).", $user['name'], $user['role'], 'user', $inst['teacher_id']);
+    jsonOut(['success' => true, 'receiptId' => $receiptId, 'paidDate' => $paidDate, 'fees' => formatFeesPayload($pdo)]);
+}
+
 jsonOut(['error' => 'Endpoint not found', 'path' => $path], 404);
