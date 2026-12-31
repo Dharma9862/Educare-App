@@ -460,11 +460,24 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCreateInstallment = async (payload: { title: string; amount: number; dueDate?: string }) => {
+  const handleCreateInstallment = async (payload: {
+    title: string;
+    month?: string;
+    amount: number;
+    dueDate?: string;
+    registrationId?: string;
+    registrationIds?: string[];
+  }) => {
     const res = await api.createFeeInstallment(payload);
-    if (res.success) {
+    if (res.success && res.fees) {
       setFees(res.fees);
     }
+    return res;
+  };
+
+  const handleRefreshFees = async () => {
+    const updated = await api.getFees();
+    setFees(updated);
   };
 
   const handlePayFee = async (installmentId: string) => {
@@ -803,6 +816,7 @@ export const App: React.FC = () => {
         onBack={() => setCurrentModule('home')}
         onPayFee={handlePayFee}
         onCreateInstallment={handleCreateInstallment}
+        onRefreshFees={handleRefreshFees}
       />
     );
   }

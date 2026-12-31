@@ -494,6 +494,11 @@ if ($method === 'GET' && $path === '/payments/config') {
         $stmt = $pdo->prepare('SELECT u.* FROM courses c JOIN users u ON u.id = c.teacher_id WHERE c.id = ? LIMIT 1');
         $stmt->execute([$itemId]);
         $teacher = $stmt->fetch();
+    } elseif ($itemType === 'fee') {
+        ensureFeesTable($pdo);
+        $stmt = $pdo->prepare('SELECT u.* FROM fee_installments f JOIN users u ON u.id = f.teacher_id WHERE f.id = ? LIMIT 1');
+        $stmt->execute([$itemId]);
+        $teacher = $stmt->fetch();
     }
     $upiId = $teacher['upi_id'] ?? '';
     $payeeName = $teacher['payee_name'] ?? ($teacher['name'] ?? 'Teacher');
@@ -527,18 +532,46 @@ if ($method === 'POST' && $path === '/payments/upi/submit') {
     $dup->execute([$utr]);
     if ($dup->fetch()) jsonOut(['error' => 'This UTR reference number has already been submitted.'], 409);
 
-    $cStmt = $pdo->prepare('SELECT * FROM courses WHERE id = ? LIMIT 1');
-    $cStmt->execute([(string)($b['itemId'] ?? '')]);
-    $course = $cStmt->fetch();
-    if (!$course) jsonOut(['error' => 'Course not found.'], 404);
+    $itemType = ($b['itemType'] ?? 'course') === 'fee' ? 'fee' : 'course';
+    $itemId = (string)($b['itemId'] ?? '');
+    $teacherId = '';
+    $teacherName = 'Instructor';
+    $itemTitle = '';
+    $amount = 0;
+
+    if ($itemType === 'fee') {
+        ensureFeesTable($pdo);
+        $fStmt = $pdo->prepare('SELECT * FROM fee_installments WHERE id = ? LIMIT 1');
+        $fStmt->execute([$itemId]);
+        $inst = $fStmt->fetch();
+        if (!$inst) jsonOut(['error' => 'Fee installment not found.'], 404);
+        if (($inst['status'] ?? '') === 'paid') jsonOut(['error' => 'This fee installment is already paid.'], 409);
+        $teacherId = (string)$inst['teacher_id'];
+        $teacherName = (string)($inst['teacher_name'] ?? 'Instructor');
+        $itemTitle = (string)$inst['title'];
+        $amount = (int)$inst['amount'];
+    } else {
+        $cStmt = $pdo->prepare('SELECT * FROM courses WHERE id = ? LIMIT 1');
+        $cStmt->execute([$itemId]);
+        $course = $cStmt->fetch();
+        if (!$course) jsonOut(['error' => 'Course not found.'], 404);
+        $teacherId = (string)$course['teacher_id'];
+        $teacherName = (string)($course['teacher_name'] ?? 'Instructor');
+        $itemTitle = (string)$course['title'];
+        $amount = (int)$course['price_inr'];
+    }
 
     $score = preg_match('/^\d{12}$/', $utr) ? 95 : 70;
     $note = $score === 95 ? 'Valid unique 12-digit UTR — ready for quick check & approval.' : 'Non-standard format — double-check in your UPI app.';
     $pid = 'upi-' . time() . '-' . bin2hex(random_bytes(2));
     $ins = $pdo->prepare('INSERT INTO payments (id, user_id, user_name, user_email, teacher_id, teacher_name, method, utr_ref, item_type, item_id, item_title, final_amount, status, verification_score, verification_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-    $ins->execute([$pid, $user['id'], $user['name'], $user['email'], $course['teacher_id'], $course['teacher_name'], 'teacher_upi_qr', $utr, 'course', $course['id'], $course['title'], (int)$course['price_inr'], 'pending_approval', $score, $note]);
+    $ins->execute([$pid, $user['id'], $user['name'], $user['email'], $teacherId, $teacherName, 'teacher_upi_qr', $utr, $itemType, $itemId, $itemTitle, $amount, 'pending_approval', $score, $note]);
 
-    sendNotif($pdo, 'New Student Payment (UTR Submitted)', "{$user['name']} paid ₹{$course['price_inr']} (UTR: {$utr}). Smart Check: {$score}%.", $user['name'], 'Student', 'user', $course['teacher_id']);
+    if ($itemType === 'fee') {
+        $pdo->prepare('UPDATE fee_installments SET status = ?, payment_method = ? WHERE id = ?')->execute(['pending_approval', 'teacher_upi_qr', $itemId]);
+    }
+
+    sendNotif($pdo, 'New Student Payment (UTR Submitted)', "{$user['name']} paid ₹{$amount} for \"{$itemTitle}\" (UTR: {$utr}). Smart Check: {$score}%.", $user['name'], 'Student', 'user', $teacherId);
     jsonOut(['success' => true, 'message' => 'Payment submitted for teacher verification!', 'paymentId' => $pid]);
 }
 
@@ -576,23 +609,66 @@ if ($method === 'GET' && $path === '/payments/my') {
 
 // --- FEES MANAGEMENT ---
 function ensureFeesTable(PDO $pdo): void {
+    static $ready = false;
+    if ($ready) return;
+    $ready = true;
     $pdo->exec("CREATE TABLE IF NOT EXISTS fee_installments (
         id VARCHAR(64) PRIMARY KEY,
         teacher_id VARCHAR(64) NOT NULL,
+        teacher_name VARCHAR(120) NULL,
+        student_id VARCHAR(64) NULL,
+        student_name VARCHAR(120) NULL,
+        registration_id VARCHAR(120) NULL,
         title VARCHAR(160) NOT NULL,
         month_label VARCHAR(60) NOT NULL DEFAULT '',
         amount INT NOT NULL DEFAULT 0,
         due_date VARCHAR(40) NOT NULL DEFAULT '',
-        status ENUM('pending','paid') NOT NULL DEFAULT 'pending',
+        status VARCHAR(32) NOT NULL DEFAULT 'pending',
         paid_date VARCHAR(40) NULL,
         receipt_id VARCHAR(64) NULL,
+        payment_method VARCHAR(40) NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    $extraCols = [
+        'teacher_name' => 'VARCHAR(120) NULL',
+        'student_id' => 'VARCHAR(64) NULL',
+        'student_name' => 'VARCHAR(120) NULL',
+        'registration_id' => 'VARCHAR(120) NULL',
+        'payment_method' => 'VARCHAR(40) NULL',
+    ];
+    foreach ($extraCols as $col => $def) {
+        try {
+            if (!$pdo->query("SHOW COLUMNS FROM fee_installments LIKE '{$col}'")->fetch()) {
+                $pdo->exec("ALTER TABLE fee_installments ADD COLUMN {$col} {$def}");
+            }
+        } catch (Throwable $e) {
+            // ignore if restricted
+        }
+    }
+    try {
+        $pdo->exec("ALTER TABLE fee_installments MODIFY COLUMN status VARCHAR(32) NOT NULL DEFAULT 'pending'");
+    } catch (Throwable $e) {
+        // ignore
+    }
 }
 
-function formatFeesPayload(PDO $pdo): array {
+function formatFeesPayload(PDO $pdo, array $user): array {
     ensureFeesTable($pdo);
-    $rows = $pdo->query('SELECT * FROM fee_installments ORDER BY created_at DESC')->fetchAll();
+    if ($user['role'] === 'Owner') {
+        $rows = $pdo->query('SELECT * FROM fee_installments ORDER BY created_at DESC')->fetchAll();
+    } elseif ($user['role'] === 'Teacher') {
+        $stmt = $pdo->prepare('SELECT * FROM fee_installments WHERE teacher_id = ? ORDER BY created_at DESC');
+        $stmt->execute([$user['id']]);
+        $rows = $stmt->fetchAll();
+    } else {
+        $roll = strtolower(trim((string)($user['roll_no'] ?? '')));
+        $email = strtolower(trim((string)($user['email'] ?? '')));
+        $stmt = $pdo->prepare("SELECT * FROM fee_installments WHERE student_id = ? OR (? <> '' AND LOWER(registration_id) = ?) OR (? <> '' AND LOWER(registration_id) = ?) OR ((student_id IS NULL OR student_id = '') AND (registration_id IS NULL OR registration_id = '')) ORDER BY created_at DESC");
+        $stmt->execute([$user['id'], $roll, $roll, $email, $email]);
+        $rows = $stmt->fetchAll();
+    }
+
     $totalFee = 0;
     $paidFee = 0;
     $installments = [];
@@ -600,6 +676,7 @@ function formatFeesPayload(PDO $pdo): array {
         $amt = (int)$r['amount'];
         $totalFee += $amt;
         if ($r['status'] === 'paid') $paidFee += $amt;
+        $receipt = $r['receipt_id'] ?: null;
         $installments[] = [
             'id' => $r['id'],
             'title' => $r['title'],
@@ -608,7 +685,14 @@ function formatFeesPayload(PDO $pdo): array {
             'dueDate' => $r['due_date'],
             'status' => $r['status'],
             'paidDate' => $r['paid_date'] ?: null,
-            'receiptId' => $r['receipt_id'] ?: null,
+            'receiptId' => $receipt,
+            'receiptNumber' => $receipt,
+            'studentId' => $r['student_id'] ?: null,
+            'studentName' => $r['student_name'] ?: null,
+            'registrationId' => $r['registration_id'] ?: null,
+            'teacherId' => $r['teacher_id'] ?: null,
+            'teacherName' => $r['teacher_name'] ?: null,
+            'paymentMethod' => $r['payment_method'] ?: null,
         ];
     }
     return [
@@ -621,44 +705,89 @@ function formatFeesPayload(PDO $pdo): array {
 }
 
 if ($method === 'GET' && $path === '/fees') {
-    requireAuth($pdo);
-    jsonOut(formatFeesPayload($pdo));
+    $user = requireAuth($pdo);
+    ensureUserProfileColumns($pdo);
+    jsonOut(formatFeesPayload($pdo, $user));
 }
 
 if ($method === 'POST' && $path === '/fees/installments') {
     $user = requireRole($pdo, ['Teacher', 'Owner']);
     ensureFeesTable($pdo);
+    ensureUserProfileColumns($pdo);
     $b = jsonBody();
     $title = trim((string)($b['title'] ?? ''));
     $amount = max(0, (int)round((float)($b['amount'] ?? 0)));
     if ($title === '' || $amount <= 0) {
         jsonOut(['error' => 'Title and positive amount are required.'], 400);
     }
-    $id = 'fee-' . time() . '-' . bin2hex(random_bytes(2));
     $month = trim((string)($b['month'] ?? date('F Y')));
     $dueDate = trim((string)($b['dueDate'] ?? date('Y-m-d', strtotime('+7 days'))));
-    $stmt = $pdo->prepare('INSERT INTO fee_installments (id, teacher_id, title, month_label, amount, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?)');
-    $stmt->execute([$id, $user['id'], $title, $month, $amount, $dueDate, 'pending']);
-    jsonOut(['success' => true, 'fees' => formatFeesPayload($pdo)], 201);
+
+    $regIds = [];
+    if (!empty($b['registrationIds']) && is_array($b['registrationIds'])) {
+        foreach ($b['registrationIds'] as $rid) {
+            $clean = trim((string)$rid);
+            if ($clean !== '') $regIds[] = $clean;
+        }
+    } elseif (!empty($b['registrationId']) && is_string($b['registrationId'])) {
+        $clean = trim($b['registrationId']);
+        if ($clean !== '') $regIds[] = $clean;
+    }
+    $regIds = array_values(array_unique($regIds));
+
+    if (empty($regIds)) {
+        $regIds = [''];
+    }
+
+    $created = [];
+    $lookup = $pdo->prepare('SELECT id, name, roll_no, email FROM users WHERE LOWER(roll_no) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1');
+    $ins = $pdo->prepare('INSERT INTO fee_installments (id, teacher_id, teacher_name, student_id, student_name, registration_id, title, month_label, amount, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    foreach ($regIds as $idx => $rid) {
+        $student = null;
+        if ($rid !== '') {
+            $lookup->execute([$rid, $rid]);
+            $student = $lookup->fetch() ?: null;
+        }
+        $id = 'fee-' . time() . '-' . $idx . '-' . bin2hex(random_bytes(2));
+        $ins->execute([
+            $id,
+            $user['id'],
+            $user['name'],
+            $student ? $student['id'] : null,
+            $student ? $student['name'] : null,
+            $rid !== '' ? $rid : null,
+            $title,
+            $month,
+            $amount,
+            $dueDate,
+            'pending',
+        ]);
+        $created[] = ['id' => $id, 'registrationId' => $rid, 'studentName' => $student['name'] ?? null];
+        if ($student) {
+            sendNotif($pdo, 'New Fee Assigned', "{$user['name']} added ₹{$amount} fee for \"{$title}\" (Due: {$dueDate}). Pay online from Fee Management.", $user['name'], $user['role'], 'user', $student['id']);
+        }
+    }
+    jsonOut(['success' => true, 'count' => count($created), 'created' => $created, 'fees' => formatFeesPayload($pdo, $user)], 201);
 }
 
 if ($method === 'POST' && $path === '/fees/pay') {
     $user = requireAuth($pdo);
     ensureFeesTable($pdo);
+    ensureUserProfileColumns($pdo);
     $b = jsonBody();
     $installmentId = trim((string)($b['installmentId'] ?? ''));
     $stmt = $pdo->prepare('SELECT * FROM fee_installments WHERE id = ? LIMIT 1');
     $stmt->execute([$installmentId]);
     $inst = $stmt->fetch();
     if (!$inst) jsonOut(['error' => 'Fee installment not found.'], 404);
-    if ($inst['status'] === 'paid') jsonOut(['success' => true, 'alreadyPaid' => true, 'fees' => formatFeesPayload($pdo)]);
+    if ($inst['status'] === 'paid') jsonOut(['success' => true, 'alreadyPaid' => true, 'fees' => formatFeesPayload($pdo, $user)]);
 
     $receiptId = 'RCP-' . strtoupper(bin2hex(random_bytes(4)));
     $paidDate = date('Y-m-d');
     $upd = $pdo->prepare('UPDATE fee_installments SET status = ?, paid_date = ?, receipt_id = ? WHERE id = ?');
     $upd->execute(['paid', $paidDate, $receiptId, $installmentId]);
     sendNotif($pdo, 'Fee Paid!', "{$user['name']} paid ₹{$inst['amount']} for \"{$inst['title']}\" (Receipt: {$receiptId}).", $user['name'], $user['role'], 'user', $inst['teacher_id']);
-    jsonOut(['success' => true, 'receiptId' => $receiptId, 'paidDate' => $paidDate, 'fees' => formatFeesPayload($pdo)]);
+    jsonOut(['success' => true, 'receiptId' => $receiptId, 'paidDate' => $paidDate, 'fees' => formatFeesPayload($pdo, $user)]);
 }
 
 jsonOut(['error' => 'Endpoint not found', 'path' => $path], 404);

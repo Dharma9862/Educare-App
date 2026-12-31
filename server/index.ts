@@ -2891,29 +2891,90 @@ app.delete('/api/recordings/:recId', requireTeacherFeature('recording'), (req: R
 });
 
 // 9. Fees
-app.get('/api/fees', (_req: Request, res: Response) => {
-  res.json(db.fees);
+function formatFeesForUser(user: StoredUser) {
+  const all = db.fees?.installments || [];
+  let visible: any[];
+  if (user.role === 'Owner') {
+    visible = all;
+  } else if (user.role === 'Teacher') {
+    visible = all.filter((i: any) => !i.teacherId || i.teacherId === user.id);
+  } else {
+    const roll = (user.rollNo || '').trim().toLowerCase();
+    const email = (user.email || '').trim().toLowerCase();
+    visible = all.filter((i: any) => {
+      if (i.studentId && i.studentId === user.id) return true;
+      const reg = String(i.registrationId || '').trim().toLowerCase();
+      if (reg && (reg === roll || reg === email)) return true;
+      return !i.studentId && !reg;
+    });
+  }
+  const totalFee = visible.reduce((sum: number, i: any) => sum + Number(i.amount || 0), 0);
+  const paidFee = visible
+    .filter((i: any) => i.status === 'paid')
+    .reduce((sum: number, i: any) => sum + Number(i.amount || 0), 0);
+  return {
+    totalFee,
+    paidFee,
+    pendingFee: Math.max(0, totalFee - paidFee),
+    currency: db.fees?.currency || '₹',
+    installments: visible
+  };
+}
+
+app.get('/api/fees', (req: Request, res: Response) => {
+  const authUser = (req as any).user as StoredUser;
+  res.json(formatFeesForUser(authUser));
 });
 
 app.post('/api/fees/installments', requireTeacherFeature('fees'), (req: Request, res: Response) => {
-  const { title, month, amount, dueDate } = req.body;
+  const authUser = (req as any).user as StoredUser;
+  const { title, month, amount, dueDate, registrationId, registrationIds } = req.body;
   const numericAmount = Number(amount);
   if (!title?.trim() || !numericAmount || numericAmount <= 0) {
     return res.status(400).json({ error: 'Valid title and amount are required' });
   }
-  const inst = {
-    id: `inst-${Date.now()}`,
-    title: title.trim(),
-    month: month?.trim() || formatToday(),
-    amount: numericAmount,
-    status: 'pending' as const,
-    dueDate: dueDate?.trim() || formatToday()
-  };
-  db.fees.installments.push(inst);
-  db.fees.totalFee += numericAmount;
-  db.fees.pendingFee += numericAmount;
+
+  let regList: string[] = [];
+  if (Array.isArray(registrationIds)) {
+    regList = registrationIds.map((r: any) => String(r || '').trim()).filter(Boolean);
+  } else if (typeof registrationIds === 'string' && registrationIds.trim()) {
+    regList = registrationIds.split(/[\n,;]+/).map((r: string) => r.trim()).filter(Boolean);
+  } else if (typeof registrationId === 'string' && registrationId.trim()) {
+    regList = [registrationId.trim()];
+  }
+  regList = Array.from(new Set(regList));
+  if (regList.length === 0) regList = [''];
+
+  const created: any[] = [];
+  for (let idx = 0; idx < regList.length; idx++) {
+    const rid = regList[idx];
+    const student = rid
+      ? db.users.find(
+          u =>
+            (u.rollNo && u.rollNo.trim().toLowerCase() === rid.toLowerCase()) ||
+            u.email.trim().toLowerCase() === rid.toLowerCase()
+        )
+      : undefined;
+    const inst = {
+      id: `inst-${Date.now()}-${idx}`,
+      title: title.trim(),
+      month: month?.trim() || formatToday(),
+      amount: numericAmount,
+      status: 'pending' as const,
+      dueDate: dueDate?.trim() || formatToday(),
+      teacherId: authUser.id,
+      teacherName: authUser.name,
+      studentId: student?.id || undefined,
+      studentName: student?.name || undefined,
+      registrationId: rid || undefined
+    };
+    db.fees.installments.push(inst);
+    db.fees.totalFee += numericAmount;
+    db.fees.pendingFee += numericAmount;
+    created.push(inst);
+  }
   saveDb();
-  res.json({ success: true, installment: inst, fees: db.fees });
+  res.json({ success: true, count: created.length, created, installment: created[0], fees: formatFeesForUser(authUser) });
 });
 
 app.post('/api/fees/pay', (req: Request, res: Response) => {
@@ -3963,6 +4024,7 @@ function fulfillPaymentRecord(record: any) {
       inst.status = 'paid';
       inst.paidDate = formatToday();
       inst.receiptNo = record.id.toUpperCase();
+      inst.receiptNumber = record.id.toUpperCase();
       db.fees.paidFee = db.fees.installments
         .filter((i: any) => i.status === 'paid')
         .reduce((sum: number, i: any) => sum + Number(i.amount || 0), 0);
@@ -4005,10 +4067,17 @@ app.get('/api/payments/config', (req: Request, res: Response) => {
       itemAmount = Number(course.priceINR || 0);
     }
   } else if (itemType === 'fee') {
-    const activeClsId = getUserActiveClassroomId(authUser.id);
-    const cls = activeClsId ? db.classrooms.find(c => c.id === activeClsId) : null;
-    if (cls) teacher = db.users.find(u => u.id === cls.ownerId);
-    itemNote = 'Class Fee';
+    const inst = (db.fees?.installments || []).find((i: any) => i.id === itemId);
+    if (inst?.teacherId) {
+      teacher = db.users.find(u => u.id === inst.teacherId);
+      itemNote = inst.title || 'Class Fee';
+      itemAmount = Number(inst.amount || 0);
+    } else {
+      const activeClsId = getUserActiveClassroomId(authUser.id);
+      const cls = activeClsId ? db.classrooms.find(c => c.id === activeClsId) : null;
+      if (cls) teacher = db.users.find(u => u.id === cls.ownerId);
+      itemNote = inst?.title || 'Class Fee';
+    }
   }
 
   const tp = teacher?.paymentProfile;
@@ -4227,11 +4296,21 @@ app.post('/api/payments/upi/submit', (req: Request, res: Response) => {
       teacherName = course.teacherName || 'Instructor';
     }
   } else if (itemType === 'fee') {
-    const activeClsId = getUserActiveClassroomId(authUser.id);
-    const cls = activeClsId ? db.classrooms.find(c => c.id === activeClsId) : null;
-    if (cls) {
-      teacherId = cls.ownerId;
-      teacherName = cls.teacherName || 'Instructor';
+    const inst = (db.fees?.installments || []).find((i: any) => i.id === itemId);
+    if (inst?.teacherId) {
+      teacherId = inst.teacherId;
+      teacherName = inst.teacherName || 'Instructor';
+    } else {
+      const activeClsId = getUserActiveClassroomId(authUser.id);
+      const cls = activeClsId ? db.classrooms.find(c => c.id === activeClsId) : null;
+      if (cls) {
+        teacherId = cls.ownerId;
+        teacherName = cls.teacherName || 'Instructor';
+      }
+    }
+    if (inst && inst.status !== 'paid') {
+      inst.status = 'pending_approval';
+      inst.paymentMethod = 'teacher_upi_qr';
     }
   }
 

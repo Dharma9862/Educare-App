@@ -471,7 +471,14 @@ export const api = {
     return res.json();
   },
 
-  async createFeeInstallment(payload: { title: string; month?: string; amount: number; dueDate?: string }) {
+  async createFeeInstallment(payload: {
+    title: string;
+    month?: string;
+    amount: number;
+    dueDate?: string;
+    registrationId?: string;
+    registrationIds?: string[];
+  }) {
     const res = await authFetch('/fees/installments', {
       method: 'POST',
       body: JSON.stringify(payload)

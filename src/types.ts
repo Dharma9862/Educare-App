@@ -124,10 +124,17 @@ export interface FeeItem {
   title: string;
   month: string;
   amount: number;
-  status: 'paid' | 'pending' | 'overdue';
+  status: 'paid' | 'pending' | 'overdue' | 'pending_approval';
   dueDate: string;
   paidDate?: string;
   receiptNumber?: string;
+  receiptId?: string;
+  studentId?: string;
+  studentName?: string;
+  registrationId?: string;
+  teacherId?: string;
+  teacherName?: string;
+  paymentMethod?: string;
 }
 
 export interface TestQuestion {
