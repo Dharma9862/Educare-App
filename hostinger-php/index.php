@@ -167,12 +167,21 @@ if ($method === 'GET' && $path === '/auth/google') {
         header('Location: ' . $fe . '/#auth_error=' . urlencode('Google Sign-In is not configured yet.'));
         exit;
     }
+    $state = bin2hex(random_bytes(16));
+    setcookie('educare_oauth_state', $state, [
+        'expires' => time() + 600,
+        'path' => '/',
+        'secure' => true,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
     $redirectUri = $config['google_redirect_uri'] ?? 'https://api.oservices.in/Educare/auth/google/callback';
     $params = http_build_query([
         'client_id' => $config['google_client_id'],
         'redirect_uri' => $redirectUri,
         'response_type' => 'code',
         'scope' => 'openid email profile',
+        'state' => $state,
         'access_type' => 'online',
         'prompt' => 'select_account',
     ]);
@@ -183,6 +192,13 @@ if ($method === 'GET' && $path === '/auth/google') {
 if ($method === 'GET' && $path === '/auth/google/callback') {
     $fe = rtrim($config['frontend_url'] ?? 'https://oservices.in/educare', '/');
     $code = (string)($_GET['code'] ?? '');
+    $incomingState = (string)($_GET['state'] ?? '');
+    $expectedState = (string)($_COOKIE['educare_oauth_state'] ?? '');
+    setcookie('educare_oauth_state', '', ['expires' => time() - 3600, 'path' => '/', 'secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
+    if ($expectedState === '' || !hash_equals($expectedState, $incomingState)) {
+        header('Location: ' . $fe . '/#auth_error=' . urlencode('Invalid OAuth state. Please try signing in again.'));
+        exit;
+    }
     if ($code === '' || empty($config['google_client_id']) || empty($config['google_client_secret'])) {
         header('Location: ' . $fe . '/#auth_error=' . urlencode('Google Sign-In failed or was cancelled.'));
         exit;
@@ -257,7 +273,9 @@ if ($method === 'POST' && $path === '/auth/signup') {
 
     $token = bin2hex(random_bytes(32));
     $pdo->prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)')->execute([$token, $id]);
-    $u = $pdo->query("SELECT * FROM users WHERE id = " . $pdo->quote($id))->fetch();
+    $uStmt = $pdo->prepare('SELECT * FROM users WHERE id = ? LIMIT 1');
+    $uStmt->execute([$id]);
+    $u = $uStmt->fetch();
     jsonOut(['success' => true, 'token' => $token, 'user' => publicUser($u)], 201);
 }
 
