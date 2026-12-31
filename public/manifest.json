@@ -1,0 +1,18 @@
+{
+  "short_name": "Educare",
+  "name": "Educare - Smart Online Teaching & Learning Platform",
+  "description": "All-in-one online teaching and learning platform with live classes, study materials, online tests, course selling, and secure payments.",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#ffffff",
+  "theme_color": "#7C65F8",
+  "display": "standalone",
+  "orientation": "portrait"
+}

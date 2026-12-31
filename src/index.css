@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Handwritten fonts for study notes (Image 6) */
+.font-kalam {
+  font-family: 'Kalam', cursive;
+}
+
+.font-caveat {
+  font-family: 'Caveat', cursive;
+}
+
+.font-hand {
+  font-family: 'Patrick Hand', cursive;
+}
+
+/* Realistic Lined Notebook Paper styling */
+.notebook-paper {
+  background-color: #fdfdfb;
+  background-image: 
+    linear-gradient(to right, rgba(239, 68, 68, 0.4) 1px, transparent 1px),
+    linear-gradient(#dbeafe 1.2px, transparent 1.2px);
+  background-size: 100% 100%, 100% 2.2rem;
+  background-position: 3.2rem 0, 0 2.2rem;
+  line-height: 2.2rem;
+}
+
+/* Yellow Highlighter Pen Effect */
+.highlighter-yellow {
+  background: linear-gradient(104deg, rgba(254, 240, 138, 0.95) 0.9%, rgba(253, 224, 71, 0.85) 98.4%);
+  padding: 0.15rem 0.35rem;
+  border-radius: 4px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Squiggly underline for teacher notes */
+.wavy-underline {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #ef4444;
+  text-underline-offset: 6px;
+}
+
+/* Custom scrollbar for mobile feel */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Smooth animated testimonial marquee */
+@keyframes marquee-scroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee-scroll 32s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+/* Letter-by-letter left-to-right hero animation */
+@keyframes letter-reveal-ltr {
+  0% {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-letter-ltr {
+  display: inline-block;
+  opacity: 0;
+  animation: letter-reveal-ltr 0.35s ease-out forwards;
+}
+
+/* Upward rotating word animation for Educare */
+@keyframes word-rise-up {
+  0% {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0%);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(0%);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+.animate-word-up {
+  display: inline-block;
+  animation: word-rise-up 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
