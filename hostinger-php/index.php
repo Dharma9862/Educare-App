@@ -161,6 +161,80 @@ if ($method === 'GET' && $path === '/auth/google/config') {
     jsonOut(['enabled' => $enabled]);
 }
 
+if ($method === 'GET' && $path === '/auth/google') {
+    if (empty($config['google_client_id']) || empty($config['google_client_secret'])) {
+        $fe = rtrim($config['frontend_url'] ?? 'https://oservices.in/educare', '/');
+        header('Location: ' . $fe . '/?auth_error=' . urlencode('Google Sign-In is not configured yet.'));
+        exit;
+    }
+    $redirectUri = $config['google_redirect_uri'] ?? 'https://api.oservices.in/Educare/auth/google/callback';
+    $params = http_build_query([
+        'client_id' => $config['google_client_id'],
+        'redirect_uri' => $redirectUri,
+        'response_type' => 'code',
+        'scope' => 'openid email profile',
+        'access_type' => 'online',
+        'prompt' => 'select_account',
+    ]);
+    header('Location: https://accounts.google.com/o/oauth2/v2/auth?' . $params);
+    exit;
+}
+
+if ($method === 'GET' && $path === '/auth/google/callback') {
+    $fe = rtrim($config['frontend_url'] ?? 'https://oservices.in/educare', '/');
+    $code = (string)($_GET['code'] ?? '');
+    if ($code === '' || empty($config['google_client_id']) || empty($config['google_client_secret'])) {
+        header('Location: ' . $fe . '/?auth_error=' . urlencode('Google Sign-In failed or was cancelled.'));
+        exit;
+    }
+    $redirectUri = $config['google_redirect_uri'] ?? 'https://api.oservices.in/Educare/auth/google/callback';
+    $ch = curl_init('https://oauth2.googleapis.com/token');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POSTFIELDS => http_build_query([
+            'code' => $code,
+            'client_id' => $config['google_client_id'],
+            'client_secret' => $config['google_client_secret'],
+            'redirect_uri' => $redirectUri,
+            'grant_type' => 'authorization_code',
+        ]),
+    ]);
+    $tokenResp = json_decode((string)curl_exec($ch), true);
+    curl_close($ch);
+    $accessToken = (string)($tokenResp['access_token'] ?? '');
+    if ($accessToken === '') {
+        header('Location: ' . $fe . '/?auth_error=' . urlencode('Could not verify Google account.'));
+        exit;
+    }
+    $ch2 = curl_init('https://www.googleapis.com/oauth2/v2/userinfo');
+    curl_setopt_array($ch2, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $accessToken],
+    ]);
+    $profile = json_decode((string)curl_exec($ch2), true);
+    curl_close($ch2);
+    $email = strtolower(trim((string)($profile['email'] ?? '')));
+    $name = trim((string)($profile['name'] ?? 'Google User'));
+    if ($email === '') {
+        header('Location: ' . $fe . '/?auth_error=' . urlencode('Google account email unavailable.'));
+        exit;
+    }
+    $stmt = $pdo->prepare('SELECT * FROM users WHERE email = ? LIMIT 1');
+    $stmt->execute([$email]);
+    $user = $stmt->fetch();
+    if (!$user) {
+        $id = 'usr-' . time() . '-' . bin2hex(random_bytes(3));
+        $randHash = password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT);
+        $pdo->prepare('INSERT INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)')->execute([$id, $name, $email, $randHash, 'Student']);
+        $user = ['id' => $id];
+    }
+    $token = bin2hex(random_bytes(32));
+    $pdo->prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)')->execute([$token, $user['id']]);
+    header('Location: ' . $fe . '/?token=' . urlencode($token));
+    exit;
+}
+
 // --- AUTH ---
 if ($method === 'POST' && $path === '/auth/signup') {
     $b = jsonBody();
