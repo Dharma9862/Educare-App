@@ -164,7 +164,7 @@ if ($method === 'GET' && $path === '/auth/google/config') {
 if ($method === 'GET' && $path === '/auth/google') {
     if (empty($config['google_client_id']) || empty($config['google_client_secret'])) {
         $fe = rtrim($config['frontend_url'] ?? 'https://oservices.in/educare', '/');
-        header('Location: ' . $fe . '/?auth_error=' . urlencode('Google Sign-In is not configured yet.'));
+        header('Location: ' . $fe . '/#auth_error=' . urlencode('Google Sign-In is not configured yet.'));
         exit;
     }
     $redirectUri = $config['google_redirect_uri'] ?? 'https://api.oservices.in/Educare/auth/google/callback';
@@ -184,7 +184,7 @@ if ($method === 'GET' && $path === '/auth/google/callback') {
     $fe = rtrim($config['frontend_url'] ?? 'https://oservices.in/educare', '/');
     $code = (string)($_GET['code'] ?? '');
     if ($code === '' || empty($config['google_client_id']) || empty($config['google_client_secret'])) {
-        header('Location: ' . $fe . '/?auth_error=' . urlencode('Google Sign-In failed or was cancelled.'));
+        header('Location: ' . $fe . '/#auth_error=' . urlencode('Google Sign-In failed or was cancelled.'));
         exit;
     }
     $redirectUri = $config['google_redirect_uri'] ?? 'https://api.oservices.in/Educare/auth/google/callback';
@@ -204,7 +204,7 @@ if ($method === 'GET' && $path === '/auth/google/callback') {
     curl_close($ch);
     $accessToken = (string)($tokenResp['access_token'] ?? '');
     if ($accessToken === '') {
-        header('Location: ' . $fe . '/?auth_error=' . urlencode('Could not verify Google account.'));
+        header('Location: ' . $fe . '/#auth_error=' . urlencode('Could not verify Google account.'));
         exit;
     }
     $ch2 = curl_init('https://www.googleapis.com/oauth2/v2/userinfo');
@@ -217,7 +217,7 @@ if ($method === 'GET' && $path === '/auth/google/callback') {
     $email = strtolower(trim((string)($profile['email'] ?? '')));
     $name = trim((string)($profile['name'] ?? 'Google User'));
     if ($email === '') {
-        header('Location: ' . $fe . '/?auth_error=' . urlencode('Google account email unavailable.'));
+        header('Location: ' . $fe . '/#auth_error=' . urlencode('Google account email unavailable.'));
         exit;
     }
     $stmt = $pdo->prepare('SELECT * FROM users WHERE email = ? LIMIT 1');
@@ -231,7 +231,7 @@ if ($method === 'GET' && $path === '/auth/google/callback') {
     }
     $token = bin2hex(random_bytes(32));
     $pdo->prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)')->execute([$token, $user['id']]);
-    header('Location: ' . $fe . '/?token=' . urlencode($token));
+    header('Location: ' . $fe . '/#google_token=' . urlencode($token));
     exit;
 }
 
