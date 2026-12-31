@@ -267,6 +267,7 @@ export const App: React.FC = () => {
     role: string;
     rollNo?: string;
     targetExam?: string;
+    dob?: string;
   }) => {
     const res = await api.signup(payload);
     if (res.success && res.user) {
@@ -279,6 +280,17 @@ export const App: React.FC = () => {
   const handleLogout = async () => {
     await api.logout();
     setAuthUser(null);
+    setCurrentModule('home');
+    setBottomNavTab('home');
+  };
+
+  const handleDeleteAccount = async () => {
+    const res = await api.deleteAccount();
+    if (!res.success) {
+      throw new Error(res.error || 'Could not delete account.');
+    }
+    setAuthUser(null);
+    setProfile(null);
     setCurrentModule('home');
     setBottomNavTab('home');
   };
@@ -913,6 +925,7 @@ export const App: React.FC = () => {
           onOpenClassrooms={() => setIsClassroomModalOpen(true)}
           onOpenLegal={() => setCurrentModule('legal')}
           onLogout={handleLogout}
+          onDeleteAccount={handleDeleteAccount}
         />
       ) : (
         <main className="flex-1 p-4 max-w-md mx-auto w-full flex flex-col gap-4 pb-32">

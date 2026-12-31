@@ -17,6 +17,7 @@ interface AuthViewProps {
     role: string;
     rollNo?: string;
     targetExam?: string;
+    dob?: string;
   }) => Promise<{ success?: boolean; user?: AuthUser; error?: string }>;
 }
 
@@ -36,6 +37,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [role, setRole] = useState<'Student' | 'Teacher'>('Student');
   const [rollNo, setRollNo] = useState('');
   const [targetExam, setTargetExam] = useState('');
+  const [dob, setDob] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(initialError || null);
   const [loading, setLoading] = useState(false);
@@ -66,13 +68,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
           setLoading(false);
           return;
         }
+        if (role === 'Student' && !dob) {
+          setError('Please enter your Date of Birth.');
+          setLoading(false);
+          return;
+        }
         const res = await onSignup({
           name: name.trim(),
           email: email.trim(),
           password,
           role,
-          rollNo: rollNo.trim(),
-          targetExam: targetExam.trim()
+          rollNo: role === 'Student' ? rollNo.trim() : undefined,
+          targetExam: role === 'Student' ? targetExam.trim() : undefined,
+          dob: role === 'Student' ? dob : undefined
         });
         if (!res.success) {
           setError(res.error || 'Signup failed. Please try again.');
@@ -233,31 +241,49 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </div>
             </div>
 
-            {mode === 'signup' && (
-              <div className="grid grid-cols-2 gap-2">
+            {mode === 'signup' && role === 'Student' && (
+              <div className="flex flex-col gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700 mb-1 block">
-                    Roll No / ID
+                    Date of Birth *
                   </label>
                   <input
-                    type="text"
-                    value={rollNo}
-                    onChange={(e) => setRollNo(e.target.value)}
-                    placeholder="Optional"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-400 focus:bg-white"
+                    type="date"
+                    value={dob}
+                    onChange={(e) => setDob(e.target.value)}
+                    max={new Date().toISOString().split('T')[0]}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 focus:bg-white"
+                    required
                   />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    You can update your Date of Birth anytime from Settings.
+                  </p>
                 </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700 mb-1 block">
-                    Course / Exam
-                  </label>
-                  <input
-                    type="text"
-                    value={targetExam}
-                    onChange={(e) => setTargetExam(e.target.value)}
-                    placeholder="Optional"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-400 focus:bg-white"
-                  />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-xs font-bold text-slate-700 mb-1 block">
+                      Roll No / ID
+                    </label>
+                    <input
+                      type="text"
+                      value={rollNo}
+                      onChange={(e) => setRollNo(e.target.value)}
+                      placeholder="Optional"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-400 focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-slate-700 mb-1 block">
+                      Course / Exam
+                    </label>
+                    <input
+                      type="text"
+                      value={targetExam}
+                      onChange={(e) => setTargetExam(e.target.value)}
+                      placeholder="Optional"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-400 focus:bg-white"
+                    />
+                  </div>
                 </div>
               </div>
             )}

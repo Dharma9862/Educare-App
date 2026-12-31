@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ChevronRight, Save, Edit3, LogOut, Gift, Copy, Check, Tag, Crown, Wallet } from 'lucide-react';
+import { ChevronRight, Save, Edit3, LogOut, Trash2, Gift, Copy, Check, Tag, Crown, Wallet } from 'lucide-react';
 import { Classroom, UserProfile, PlanItem, PlanId } from '../types';
 import { api } from '../services/api';
 import { PaymentCheckoutModal } from './Modules/PaymentCheckoutModal';
@@ -12,6 +12,7 @@ interface ProfileViewProps {
   onOpenClassrooms: () => void;
   onOpenLegal: () => void;
   onLogout: () => void;
+  onDeleteAccount?: () => Promise<void>;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -21,7 +22,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onSaveProfile,
   onOpenClassrooms,
   onOpenLegal,
-  onLogout
+  onLogout,
+  onDeleteAccount
 }) => {
   const [isEditing, setIsEditing] = useState(!profile);
   const [name, setName] = useState(profile?.name || '');
@@ -29,7 +31,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [role, setRole] = useState(profile?.role || 'Student');
   const [targetExam, setTargetExam] = useState(profile?.targetExam || '');
   const [email, setEmail] = useState(profile?.email || '');
+  const [dob, setDob] = useState(profile?.dob || '');
   const [saving, setSaving] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Plans, Coupons & Refer & Earn State
   const [plans, setPlans] = useState<PlanItem[]>([]);
@@ -66,6 +71,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setRole(profile.role);
       setTargetExam(profile.targetExam);
       setEmail(profile.email);
+      setDob(profile.dob || '');
       setIsEditing(false);
     }
   }, [profile]);
@@ -89,7 +95,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         rollNo: rollNo.trim(),
         role: role.trim() || 'Student',
         targetExam: targetExam.trim(),
-        email: email.trim()
+        email: email.trim(),
+        dob: dob.trim()
       });
       setIsEditing(false);
     } finally {
@@ -169,6 +176,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               placeholder="Email Address"
               className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
             />
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 mb-1 block">
+                Date of Birth
+              </label>
+              <input
+                type="date"
+                value={dob}
+                onChange={(e) => setDob(e.target.value)}
+                max={new Date().toISOString().split('T')[0]}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
+              />
+            </div>
             <div className="flex gap-2 justify-end">
               {profile && (
                 <button
@@ -227,9 +246,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <span>Tests Available</span>
             <span className="font-bold text-slate-800">{testsCount}</span>
           </div>
-          <div className="flex justify-between py-1">
+          <div className="flex justify-between py-1 border-b border-slate-100">
             <span>Email</span>
             <span className="font-bold text-slate-800">{profile?.email || 'Not set'}</span>
+          </div>
+          <div className="flex justify-between py-1">
+            <span>Date of Birth</span>
+            <span className="font-bold text-slate-800">{profile?.dob || 'Not set'}</span>
           </div>
         </div>
 
@@ -484,6 +507,36 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <LogOut className="w-4 h-4" />
           Sign Out
         </button>
+
+        {onDeleteAccount && (
+          <div className="flex flex-col gap-1.5">
+            {deleteError && (
+              <p className="text-[11px] font-bold text-rose-700 text-center">{deleteError}</p>
+            )}
+            <button
+              type="button"
+              disabled={deletingAccount}
+              onClick={async () => {
+                const confirmed = window.confirm(
+                  'Are you sure you want to permanently delete your account? This will remove all your account data from the database and cannot be undone.'
+                );
+                if (!confirmed) return;
+                setDeleteError(null);
+                setDeletingAccount(true);
+                try {
+                  await onDeleteAccount();
+                } catch (err: any) {
+                  setDeleteError(err?.message || 'Failed to delete account. Please try again.');
+                  setDeletingAccount(false);
+                }
+              }}
+              className="w-full py-3 rounded-2xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+              {deletingAccount ? 'Deleting Account...' : 'Delete Account Permanently'}
+            </button>
+          </div>
+        )}
       </div>
 
       {selectedPlanId && (() => {

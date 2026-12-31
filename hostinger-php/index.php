@@ -98,12 +98,36 @@ function setSetting(PDO $pdo, string $key, string $value): void {
     $stmt->execute([$key, $value]);
 }
 
+function ensureUserProfileColumns(PDO $pdo): void {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+    $cols = [
+        'roll_no' => 'VARCHAR(60) NULL',
+        'target_exam' => 'VARCHAR(120) NULL',
+        'dob' => 'VARCHAR(20) NULL',
+    ];
+    foreach ($cols as $col => $def) {
+        try {
+            $res = $pdo->query("SHOW COLUMNS FROM users LIKE '{$col}'")->fetch();
+            if (!$res) {
+                $pdo->exec("ALTER TABLE users ADD COLUMN {$col} {$def}");
+            }
+        } catch (Throwable $e) {
+            // ignore if already exists or restricted
+        }
+    }
+}
+
 function publicUser(array $u): array {
     return [
         'id' => $u['id'],
         'name' => $u['name'],
         'email' => $u['email'],
         'role' => $u['role'],
+        'rollNo' => (string)($u['roll_no'] ?? ''),
+        'targetExam' => (string)($u['target_exam'] ?? ''),
+        'dob' => (string)($u['dob'] ?? ''),
         'planId' => $u['plan_id'] ?? 'starter',
         'storageLimitBytes' => (int)($u['storage_limit_bytes'] ?? 1073741824),
         'walletCredits' => (int)($u['wallet_credits'] ?? 0),
@@ -253,14 +277,21 @@ if ($method === 'GET' && $path === '/auth/google/callback') {
 
 // --- AUTH ---
 if ($method === 'POST' && $path === '/auth/signup') {
+    ensureUserProfileColumns($pdo);
     $b = jsonBody();
     $name = trim((string)($b['name'] ?? ''));
     $email = strtolower(trim((string)($b['email'] ?? '')));
     $password = (string)($b['password'] ?? '');
     $role = in_array(($b['role'] ?? 'Student'), ['Teacher', 'Student'], true) ? $b['role'] : 'Student';
+    $rollNo = $role === 'Student' ? trim((string)($b['rollNo'] ?? '')) : '';
+    $targetExam = $role === 'Student' ? trim((string)($b['targetExam'] ?? '')) : '';
+    $dob = $role === 'Student' ? trim((string)($b['dob'] ?? '')) : '';
 
     if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($password) < 6) {
         jsonOut(['error' => 'Valid name, email, and password (min 6 chars) are required.'], 400);
+    }
+    if ($dob !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $dob)) {
+        jsonOut(['error' => 'Invalid Date of Birth format. Use YYYY-MM-DD.'], 400);
     }
     $check = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
     $check->execute([$email]);
@@ -268,8 +299,8 @@ if ($method === 'POST' && $path === '/auth/signup') {
 
     $id = 'usr-' . time() . '-' . bin2hex(random_bytes(3));
     $hash = password_hash($password, PASSWORD_DEFAULT);
-    $ins = $pdo->prepare('INSERT INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)');
-    $ins->execute([$id, $name, $email, $hash, $role]);
+    $ins = $pdo->prepare('INSERT INTO users (id, name, email, password_hash, role, roll_no, target_exam, dob) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $ins->execute([$id, $name, $email, $hash, $role, $rollNo ?: null, $targetExam ?: null, $dob ?: null]);
 
     $token = bin2hex(random_bytes(32));
     $pdo->prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)')->execute([$token, $id]);
@@ -305,6 +336,74 @@ if ($method === 'POST' && $path === '/auth/logout') {
         $pdo->prepare('DELETE FROM sessions WHERE token = ?')->execute([$token]);
     }
     jsonOut(['success' => true]);
+}
+
+if ($method === 'DELETE' && $path === '/auth/account') {
+    $user = requireAuth($pdo);
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('DELETE FROM sessions WHERE user_id = ?')->execute([$user['id']]);
+        $pdo->prepare('DELETE FROM enrollments WHERE user_id = ?')->execute([$user['id']]);
+        $pdo->prepare('DELETE FROM classroom_members WHERE user_id = ?')->execute([$user['id']]);
+        $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$user['id']]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        jsonOut(['error' => 'Could not delete account from database.'], 500);
+    }
+    jsonOut(['success' => true]);
+}
+
+// --- PROFILE ---
+if ($method === 'GET' && $path === '/profile') {
+    ensureUserProfileColumns($pdo);
+    $user = requireAuth($pdo);
+    jsonOut([
+        'profile' => [
+            'name' => $user['name'],
+            'rollNo' => (string)($user['roll_no'] ?? ''),
+            'role' => $user['role'],
+            'targetExam' => (string)($user['target_exam'] ?? ''),
+            'email' => $user['email'],
+            'dob' => (string)($user['dob'] ?? ''),
+        ],
+    ]);
+}
+
+if ($method === 'POST' && $path === '/profile') {
+    ensureUserProfileColumns($pdo);
+    $user = requireAuth($pdo);
+    $b = jsonBody();
+    $name = trim((string)($b['name'] ?? ''));
+    if ($name === '') jsonOut(['error' => 'Name is required.'], 400);
+    $rollNo = trim((string)($b['rollNo'] ?? ''));
+    $targetExam = trim((string)($b['targetExam'] ?? ''));
+    $email = strtolower(trim((string)($b['email'] ?? $user['email'])));
+    $dob = trim((string)($b['dob'] ?? ''));
+    if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        jsonOut(['error' => 'Valid email address is required.'], 400);
+    }
+    if ($dob !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $dob)) {
+        jsonOut(['error' => 'Invalid Date of Birth format. Use YYYY-MM-DD.'], 400);
+    }
+    if ($email !== strtolower((string)$user['email'])) {
+        $chk = $pdo->prepare('SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1');
+        $chk->execute([$email, $user['id']]);
+        if ($chk->fetch()) jsonOut(['error' => 'That email is already in use by another account.'], 409);
+    }
+    $upd = $pdo->prepare('UPDATE users SET name = ?, roll_no = ?, target_exam = ?, email = ?, dob = ? WHERE id = ?');
+    $upd->execute([$name, $rollNo ?: null, $targetExam ?: null, $email, $dob ?: null, $user['id']]);
+    jsonOut([
+        'success' => true,
+        'profile' => [
+            'name' => $name,
+            'rollNo' => $rollNo,
+            'role' => $user['role'],
+            'targetExam' => $targetExam,
+            'email' => $email,
+            'dob' => $dob,
+        ],
+    ]);
 }
 
 // --- COURSES ---

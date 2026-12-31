@@ -58,6 +58,7 @@ export const api = {
     role?: string;
     rollNo?: string;
     targetExam?: string;
+    dob?: string;
   }): Promise<{ success?: boolean; token?: string; user?: AuthUser; error?: string }> {
     const res = await authFetch('/auth/signup', {
       method: 'POST',
@@ -110,6 +111,16 @@ export const api = {
       }
     }
     setAuthToken(null);
+  },
+
+  async deleteAccount(): Promise<{ success?: boolean; error?: string }> {
+    const res = await authFetch('/auth/account', { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setAuthToken(null);
+      return { success: true };
+    }
+    return { success: false, error: data.error || 'Could not delete account.' };
   },
 
   async getGoogleAuthStatus(): Promise<boolean> {

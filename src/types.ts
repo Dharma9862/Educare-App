@@ -229,6 +229,7 @@ export interface AuthUser {
   role: string;
   rollNo: string;
   targetExam: string;
+  dob?: string;
   status?: 'active' | 'suspended';
   verified?: boolean;
   planId?: PlanId;
@@ -255,6 +256,7 @@ export interface UserProfile {
   role: string;
   targetExam: string;
   email: string;
+  dob?: string;
 }
 
 export interface DoubtItem {

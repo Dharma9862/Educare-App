@@ -370,6 +370,7 @@ interface StoredUser {
   role: string;
   rollNo: string;
   targetExam: string;
+  dob?: string;
   createdAt: string;
 }
 
@@ -388,6 +389,7 @@ interface DatabaseSchema {
     role: string;
     targetExam: string;
     email: string;
+    dob?: string;
   } | null;
   classrooms: any[];
   feedback: any[];
@@ -552,6 +554,7 @@ function sanitizeUser(u: StoredUser) {
     role: u.role,
     rollNo: u.rollNo,
     targetExam: u.targetExam,
+    dob: u.dob || '',
     status: u.status || 'active',
     verified: Boolean(u.verified),
     planId: planInfo.planId,
@@ -724,7 +727,7 @@ app.get('/api/app-links', (_req: Request, res: Response) => {
 
 // Auth: Signup
 app.post('/api/auth/signup', authRateLimiter, (req: Request, res: Response) => {
-  const { name, email, password, role, rollNo, targetExam } = req.body;
+  const { name, email, password, role, rollNo, targetExam, dob } = req.body;
   if (!name?.trim() || !email?.trim() || !password) {
     return res.status(400).json({ error: 'Name, email, and password are required' });
   }
@@ -735,19 +738,25 @@ app.post('/api/auth/signup', authRateLimiter, (req: Request, res: Response) => {
   if (String(password).length < 6 || String(password).length > 128) {
     return res.status(400).json({ error: 'Password must be between 6 and 128 characters' });
   }
+  const cleanDob = typeof dob === 'string' ? dob.trim() : '';
+  if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+    return res.status(400).json({ error: 'Invalid Date of Birth format. Use YYYY-MM-DD.' });
+  }
   const normalizedEmail = email.trim().toLowerCase();
   if (db.users.some(u => u.email === normalizedEmail)) {
     return res.status(409).json({ error: 'An account with this email already exists' });
   }
 
+  const isTeacherRole = role === 'Teacher';
   const newUser: StoredUser = {
     id: `usr-${Date.now()}`,
     name: name.trim(),
     email: normalizedEmail,
     passwordHash: hashPassword(String(password)),
-    role: role === 'Teacher' ? 'Teacher' : 'Student',
-    rollNo: rollNo?.trim() || '',
-    targetExam: targetExam?.trim() || '',
+    role: isTeacherRole ? 'Teacher' : 'Student',
+    rollNo: isTeacherRole ? '' : (rollNo?.trim() || ''),
+    targetExam: isTeacherRole ? '' : (targetExam?.trim() || ''),
+    dob: isTeacherRole ? '' : cleanDob,
     createdAt: new Date().toISOString()
   };
 
@@ -759,7 +768,8 @@ app.post('/api/auth/signup', authRateLimiter, (req: Request, res: Response) => {
     rollNo: newUser.rollNo,
     role: newUser.role,
     targetExam: newUser.targetExam,
-    email: newUser.email
+    email: newUser.email,
+    dob: newUser.dob || ''
   };
   saveDb();
 
@@ -1304,7 +1314,8 @@ app.get('/api/profile', (req: Request, res: Response) => {
         rollNo: authUser.rollNo,
         role: authUser.role,
         targetExam: authUser.targetExam,
-        email: authUser.email
+        email: authUser.email,
+        dob: authUser.dob || ''
       }
     });
   }
@@ -1312,9 +1323,13 @@ app.get('/api/profile', (req: Request, res: Response) => {
 });
 
 app.post('/api/profile', (req: Request, res: Response) => {
-  const { name, rollNo, targetExam, email } = req.body;
+  const { name, rollNo, targetExam, email, dob } = req.body;
   if (!name?.trim()) {
     return res.status(400).json({ error: 'Name is required' });
+  }
+  const cleanDob = typeof dob === 'string' ? dob.trim() : '';
+  if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+    return res.status(400).json({ error: 'Invalid Date of Birth format. Use YYYY-MM-DD.' });
   }
   const authUser = (req as any).user as StoredUser | undefined;
   const updatedProfile = {
@@ -1322,7 +1337,8 @@ app.post('/api/profile', (req: Request, res: Response) => {
     rollNo: rollNo?.trim() || '',
     role: authUser?.role || 'Student',
     targetExam: targetExam?.trim() || '',
-    email: email?.trim() || authUser?.email || ''
+    email: email?.trim() || authUser?.email || '',
+    dob: cleanDob
   };
   db.profile = updatedProfile;
 
@@ -1330,6 +1346,7 @@ app.post('/api/profile', (req: Request, res: Response) => {
     authUser.name = updatedProfile.name;
     authUser.rollNo = updatedProfile.rollNo;
     authUser.targetExam = updatedProfile.targetExam;
+    authUser.dob = updatedProfile.dob;
     if (updatedProfile.email) authUser.email = updatedProfile.email.toLowerCase();
   }
 
