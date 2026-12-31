@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Educare</string>
-    <string name="title_activity_main">Educare</string>
-    <string name="package_name">com.teachback.app</string>
-    <string name="custom_url_scheme">com.teachback.app</string>
+    <string name="app_name">Educare App</string>
+    <string name="title_activity_main">Educare App</string>
+    <string name="package_name">com.educare.app</string>
+    <string name="custom_url_scheme">com.educare.app</string>
 </resources>

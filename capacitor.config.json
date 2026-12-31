@@ -1,5 +1,5 @@
 {
-  "appId": "com.teachback.app",
+  "appId": "com.educare.app",
   "appName": "Educare",
   "webDir": "dist",
   "bundledWebRuntime": false,

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Sparkles, Eye, EyeOff, BellRing, X } from 'lucide-react';
 import { api, setAuthToken } from './services/api';
 import {
@@ -90,6 +91,8 @@ export const App: React.FC = () => {
   const [viewAsStudent, setViewAsStudent] = useState(false);
 
   // Auth State
+  const isNativeApp = Capacitor.isNativePlatform();
+  const [showAppLauncher, setShowAppLauncher] = useState(isNativeApp);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -100,8 +103,14 @@ export const App: React.FC = () => {
     if (path === '/owner' || path === '/admin' || portal === 'owner' || portal === 'admin') {
       return 'owner';
     }
-    return 'landing';
+    return isNativeApp ? 'login' : 'landing';
   });
+
+  useEffect(() => {
+    if (!isNativeApp) return;
+    const t = window.setTimeout(() => setShowAppLauncher(false), 1400);
+    return () => window.clearTimeout(t);
+  }, [isNativeApp]);
   const [guestLegalTab, setGuestLegalTab] = useState<LegalDocKey | null>(null);
 
   // App Data State
@@ -529,6 +538,27 @@ export const App: React.FC = () => {
     return res;
   };
 
+  if (isNativeApp && (showAppLauncher || !authChecked)) {
+    return (
+      <div className="min-h-screen bg-gradient-to-b from-white via-purple-50 to-indigo-100 flex flex-col items-center justify-center p-6 text-center select-none">
+        <div className="w-28 h-28 rounded-full bg-white shadow-xl shadow-purple-200/80 flex items-center justify-center p-1.5 mb-5 animate-pulse">
+          <img
+            src={`${(import.meta as any).env?.BASE_URL || '/'}logo.png`}
+            alt="Educare App"
+            className="w-full h-full object-contain rounded-full"
+          />
+        </div>
+        <h1 className="text-3xl font-black tracking-tight text-slate-900">
+          Educare App
+        </h1>
+        <p className="text-xs font-semibold text-purple-700 mt-1.5 tracking-wide">
+          Smart Teaching &amp; Learning
+        </p>
+        <div className="mt-8 w-8 h-8 border-4 border-purple-600 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
   if (!authChecked) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -556,7 +586,7 @@ export const App: React.FC = () => {
         />
       );
     }
-    if (guestScreen === 'landing') {
+    if (guestScreen === 'landing' && !isNativeApp) {
       return (
         <LandingPage
           onOpenLogin={() => setGuestScreen('login')}
@@ -568,10 +598,10 @@ export const App: React.FC = () => {
     }
     return (
       <AuthView
-        initialMode={guestScreen}
+        initialMode={guestScreen === 'landing' ? 'login' : guestScreen}
         initialError={authError}
         googleEnabled={googleEnabled}
-        onBackToHome={() => setGuestScreen('landing')}
+        onBackToHome={isNativeApp ? undefined : () => setGuestScreen('landing')}
         onGoogleLogin={() => {
           window.location.href = api.getGoogleAuthUrl();
         }}

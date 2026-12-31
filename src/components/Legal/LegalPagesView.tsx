@@ -44,15 +44,6 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
           </div>
         </div>
 
-        <a
-          href={currentTab.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-bold transition-colors"
-        >
-          <span>Open HTML</span>
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
       </header>
 
       <div className="p-4 max-w-lg mx-auto w-full flex flex-col gap-4 pb-20">
